@@ -218,13 +218,15 @@ func (e *Engine) HandlePrepare(msg *Message) error {
 	e.mu.Unlock()
 
 	if quorumReached {
-		e.broadcast(&Message{
+		commit := &Message{
 			Type:      MsgCommit,
 			View:      msg.View,
 			Round:     msg.Round,
 			BlockHash: msg.BlockHash,
 			Sender:    e.cfg.ValidatorID,
-		})
+		}
+		commit.Signature, _ = ed25519Sign(e.cfg.PrivateKey, msgBytes(commit))
+		e.broadcast(commit)
 	}
 	return nil
 }
