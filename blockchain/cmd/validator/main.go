@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"sort"
 	"time"
 
 	"fairrate/blockchain/internal/api"
@@ -365,21 +366,7 @@ func applyToState(s *blockchain.State, tx types.Transaction) error {
 }
 
 func (n *validatorNode) distributeRent(period types.RentalPeriod) {
-	// Reconstruct ownership intervals from committed history (simplified: uses
-	// current balances over the whole period as a baseline; a full implementation
-	// walks historical transfer blocks).
-	balances := n.state.SnapshotBalances()
-	invBal := balances[period.PropertyID]
-	intervals := make([]types.OwnershipInterval, 0, len(invBal))
-	for investorID, shares := range invBal {
-		intervals = append(intervals, types.OwnershipInterval{
-			PropertyID: period.PropertyID,
-			InvestorID: investorID,
-			Shares:     shares,
-			StartTime:  period.StartTime,
-			EndTime:    period.EndTime,
-		})
-	}
+	intervals := n.reconstructIntervals(period.PropertyID, period.StartTime, period.EndTime)
 	shareDays, _, err := distribution.ComputeShareDays(period, intervals)
 	if err != nil {
 		log.Printf("[distribution] share-days: %v", err)
@@ -411,6 +398,100 @@ func (n *validatorNode) distributeRent(period types.RentalPeriod) {
 		n.pool.Add(&tx)
 		n.maybePropose()
 	}
+}
+
+// reconstructIntervals walks all committed blocks and rebuilds per-investor
+// ownership intervals for a property within [start, end). Each issuance or
+// transfer timestamps a state change; intervals are closed at each change and
+// clamped to the rental period. Half-open [start, end).
+func (n *validatorNode) reconstructIntervals(propertyID string, start, end int64) []types.OwnershipInterval {
+	blocks := n.chain.Slice(0, n.chain.Height()+1)
+
+	type change struct {
+		ts       int64
+		investor string
+		delta    int64 // positive = shares gained, negative = shares lost
+	}
+
+	var changes []change
+	for _, b := range blocks {
+		for _, tx := range b.Transactions {
+			if tx.PropertyID != propertyID {
+				continue
+			}
+			switch tx.Type {
+			case types.TxTypeIssuance:
+				changes = append(changes, change{ts: tx.Timestamp, investor: tx.Recipient, delta: tx.Quantity})
+			case types.TxTypeTransfer:
+				changes = append(changes, change{ts: tx.Timestamp, investor: tx.Sender, delta: -tx.Quantity})
+				changes = append(changes, change{ts: tx.Timestamp, investor: tx.Recipient, delta: tx.Quantity})
+			}
+		}
+	}
+
+	// Deterministic ordering: by timestamp, then investor id.
+	sort.Slice(changes, func(i, j int) bool {
+		if changes[i].ts != changes[j].ts {
+			return changes[i].ts < changes[j].ts
+		}
+		return changes[i].investor < changes[j].investor
+	})
+
+	holdings := make(map[string]int64)
+
+	// Apply all changes before the period start to establish the opening state.
+	i := 0
+	for i < len(changes) && changes[i].ts < start {
+		holdings[changes[i].investor] += changes[i].delta
+		i++
+	}
+
+	intervals := make([]types.OwnershipInterval, 0)
+	currentStart := start
+
+	// Walk changes within the period, closing an interval at each change.
+	for i < len(changes) && changes[i].ts < end {
+		ts := changes[i].ts
+
+		// Close [currentStart, ts) for every current holder.
+		if ts > currentStart {
+			for investor, shares := range holdings {
+				if shares > 0 {
+					intervals = append(intervals, types.OwnershipInterval{
+						PropertyID: propertyID,
+						InvestorID: investor,
+						Shares:     shares,
+						StartTime:  currentStart,
+						EndTime:    ts,
+					})
+				}
+			}
+		}
+
+		// Apply every change at this timestamp.
+		for i < len(changes) && changes[i].ts == ts {
+			holdings[changes[i].investor] += changes[i].delta
+			i++
+		}
+		currentStart = ts
+	}
+
+	// Close the final interval up to the period end.
+	if end > currentStart {
+		for investor, shares := range holdings {
+			if shares > 0 {
+				intervals = append(intervals, types.OwnershipInterval{
+					PropertyID: propertyID,
+					InvestorID: investor,
+					Shares:     shares,
+					StartTime:  currentStart,
+					EndTime:    end,
+				})
+			}
+		}
+	}
+
+	return intervals
 }
 
 // SubmitTransaction validates and pools a client-submitted transaction.
