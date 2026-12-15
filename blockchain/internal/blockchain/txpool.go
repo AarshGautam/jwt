@@ -55,15 +55,15 @@ func (p *TxPool) Remove(id string) {
 }
 
 // Pending returns up to limit transactions in insertion order.
-func (p *TxPool) Pending(limit int) []*types.Transaction {
+func (p *TxPool) Pending(limit int) []types.Transaction {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if limit <= 0 || limit > len(p.order) {
 		limit = len(p.order)
 	}
-	out := make([]*types.Transaction, limit)
+	out := make([]types.Transaction, limit)
 	for i, id := range p.order[:limit] {
-		out[i] = p.txs[id]
+		out[i] = *p.txs[id]
 	}
 	return out
 }

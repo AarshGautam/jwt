@@ -8,6 +8,7 @@ import (
 	"log"
 	"time"
 
+	"fairrate/blockchain/internal/api"
 	"fairrate/blockchain/internal/blockchain"
 	"fairrate/blockchain/internal/consensus"
 	"fairrate/blockchain/internal/crypto"
@@ -39,6 +40,7 @@ func main() {
 	addr := flag.String("addr", "", "this node's listen address, e.g. 127.0.0.1:7001")
 	peers := flag.String("peers", "", "comma-separated peer addresses")
 	dbPath := flag.String("db", "ledger.sqlite", "sqlite database path")
+	apiAddr := flag.String("api-addr", "", "HTTP API listen address, e.g. 127.0.0.1:8001")
 	flag.Parse()
 
 	if *id == "" || *addr == "" {
@@ -54,7 +56,7 @@ func main() {
 	// addresses.
 	validatorAddrs := parsePeers(*peers, *addr)
 	validators := make(map[string]*crypto.PublicKey)
-	for vid, vaddr := range validatorAddrs {
+	for vid := range validatorAddrs {
 		vpub := deterministicPubKey(vid)
 		validators[vid] = vpub
 	}
@@ -95,7 +97,7 @@ func main() {
 	// Wire consensus.
 	cfg := consensus.Config{
 		ValidatorID: *id,
-		PrivateKey:  []byte(hex.EncodeToString(priv.key)),
+		PrivateKey:  []byte(hex.EncodeToString(priv.Bytes())),
 		Validators:  pubKeysToBytes(validators),
 		Quorum:      quorum(len(validators)),
 	}
@@ -170,6 +172,19 @@ func main() {
 	if err := node.server.Start(); err != nil {
 		log.Fatalf("server: %v", err)
 	}
+
+	// HTTP API for clients (investors, administrators, property managers).
+	if *apiAddr != "" {
+		apiServer := api.NewServer(node)
+		go func() {
+			if err := apiServer.ListenAndServe(*apiAddr); err != nil {
+				log.Printf("api server: %v", err)
+			}
+		}()
+	}
+
+	// Block until the process is interrupted.
+	select {}
 }
 
 // commitBlock finalises a committed block: applies state, persists, clears pool.
@@ -245,10 +260,14 @@ func (n *validatorNode) applyTransfer(tx types.Transaction, updates *[]types.Bal
 	if !p.Active {
 		return fmt.Errorf("property %s inactive", tx.PropertyID)
 	}
-	// Signature verification.
-	pub := n.validators[tx.Sender]
-	if pub == nil {
-		return fmt.Errorf("sender %s not a known validator/investor key", tx.Sender)
+	// Signature verification against the investor's registered public key.
+	pubKeyBytes, ok := n.state.GetInvestorKey(tx.Sender)
+	if !ok {
+		return fmt.Errorf("sender %s has no registered public key", tx.Sender)
+	}
+	pub, err := crypto.PublicKeyFromHex(hex.EncodeToString(pubKeyBytes))
+	if err != nil {
+		return fmt.Errorf("invalid public key for sender %s", tx.Sender)
 	}
 	if !pub.Verify([]byte(tx.Hash()), tx.Signature) {
 		return fmt.Errorf("invalid signature on transfer %s", tx.ID)
@@ -394,6 +413,100 @@ func (n *validatorNode) distributeRent(period types.RentalPeriod) {
 	}
 }
 
+// SubmitTransaction validates and pools a client-submitted transaction.
+func (n *validatorNode) SubmitTransaction(tx *types.Transaction) error {
+	switch tx.Type {
+	case types.TxTypeIssuance, types.TxTypeTransfer:
+		// Pre-validate before pooling so invalid txs are rejected early.
+		updates := []types.Balance{}
+		if err := n.applyTransaction(*tx, &updates); err != nil {
+			return err
+		}
+	case types.TxTypeDistribution:
+		if _, ok := n.state.GetProperty(tx.PropertyID); !ok {
+			return fmt.Errorf("property %s not registered", tx.PropertyID)
+		}
+	default:
+		return fmt.Errorf("unknown transaction type %s", tx.Type)
+	}
+	if !n.pool.Add(tx) {
+		return fmt.Errorf("duplicate transaction id %s", tx.ID)
+	}
+	if n.engine.IsLeader() {
+		n.maybePropose()
+	}
+	return nil
+}
+
+// RegisterProperty registers a property in state and persists it.
+func (n *validatorNode) RegisterProperty(p *types.Property) {
+	n.state.RegisterProperty(p)
+	_ = n.store.SaveProperty(p)
+}
+
+// RegisterInvestorKey records an investor's ed25519 public key.
+func (n *validatorNode) RegisterInvestorKey(investorID string, pubKey []byte) {
+	n.state.SetInvestorKey(investorID, pubKey)
+}
+
+// GetProperties returns all registered properties.
+func (n *validatorNode) GetProperties() []*types.Property {
+	props, err := n.store.LoadProperties()
+	if err != nil {
+		log.Printf("load properties: %v", err)
+		return nil
+	}
+	return props
+}
+
+// GetProperty returns a property by id.
+func (n *validatorNode) GetProperty(id string) (*types.Property, bool) {
+	return n.state.GetProperty(id)
+}
+
+// GetBalance returns an investor's share balance in a property.
+func (n *validatorNode) GetBalance(propertyID, investorID string) int64 {
+	return n.state.GetBalance(propertyID, investorID)
+}
+
+// GetBalances returns all investor balances for a property.
+func (n *validatorNode) GetBalances(propertyID string) map[string]int64 {
+	return n.state.SnapshotBalances()[propertyID]
+}
+
+// GetChainHeight returns the current chain height.
+func (n *validatorNode) GetChainHeight() int64 {
+	return n.chain.Height()
+}
+
+// GetBlocks returns all committed blocks.
+func (n *validatorNode) GetBlocks() []*blockchain.Block {
+	return n.chain.Slice(0, n.chain.Height()+1)
+}
+
+// GetPending returns pooled transactions.
+func (n *validatorNode) GetPending() []types.Transaction {
+	return n.pool.Pending(1000)
+}
+
+// GetStatus returns node status for monitoring.
+func (n *validatorNode) GetStatus() map[string]interface{} {
+	return map[string]interface{}{
+		"node_id":   n.id,
+		"addr":      n.addr,
+		"height":    n.chain.Height(),
+		"view":      n.engine.CurrentView(),
+		"is_leader": n.engine.IsLeader(),
+		"peers":     len(n.peers),
+		"pending":   n.pool.Len(),
+	}
+}
+
+// DistributeRent computes and proposes a time-weighted rental distribution.
+func (n *validatorNode) DistributeRent(period types.RentalPeriod) {
+	n.distributeRent(period)
+}
+
 func encodeAllocations(allocs []types.Allocation) ([]byte, error) {
 	return nil, nil // placeholder: JSON-serialise allocations in a real build
 }
@@ -458,18 +571,26 @@ func deterministicKey(id string) (*crypto.PrivateKey, *crypto.PublicKey) {
 	// ed25519 key from seed: use first 32 bytes as a private key seed.
 	priv := ed25519.NewKeyFromSeed(seed[:32])
 	pub := priv.Public().(ed25519.PublicKey)
-	return &crypto.PrivateKey{key: priv}, &crypto.PublicKey{key: pub}
+	wPriv, err := crypto.PrivateKeyFromRaw(priv)
+	if err != nil {
+		log.Fatalf("wrap private key: %v", err)
+	}
+	wPub, err := crypto.PublicKeyFromRaw(pub)
+	if err != nil {
+		log.Fatalf("wrap public key: %v", err)
+	}
+	return wPriv, wPub
 }
 
 func deterministicPubKey(id string) *crypto.PublicKey {
-	priv, pub := deterministicKey(id)
+	_, pub := deterministicKey(id)
 	return pub
 }
 
 func pubKeysToBytes(vals map[string]*crypto.PublicKey) map[string][]byte {
 	out := make(map[string][]byte, len(vals))
 	for k, v := range vals {
-		out[k] = v.key
+		out[k] = v.Bytes()
 	}
 	return out
 }

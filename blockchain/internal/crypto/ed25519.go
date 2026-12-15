@@ -64,3 +64,29 @@ func (pk *PublicKey) Verify(msg, sig []byte) bool {
 func (pk *PublicKey) Hex() string {
 	return hex.EncodeToString(pk.key)
 }
+
+// Bytes returns the raw ed25519 public key bytes.
+func (pk *PublicKey) Bytes() []byte {
+	return pk.key
+}
+
+// Bytes returns the raw ed25519 private key bytes.
+func (pk *PrivateKey) Bytes() []byte {
+	return pk.key
+}
+
+// PublicKeyFromRaw wraps a raw ed25519 public key.
+func PublicKeyFromRaw(b []byte) (*PublicKey, error) {
+	if len(b) != ed25519.PublicKeySize {
+		return nil, errors.New("invalid ed25519 public key length")
+	}
+	return &PublicKey{key: ed25519.PublicKey(b)}, nil
+}
+
+// PrivateKeyFromRaw wraps a raw ed25519 private key.
+func PrivateKeyFromRaw(b []byte) (*PrivateKey, error) {
+	if len(b) != ed25519.PrivateKeySize {
+		return nil, errors.New("invalid ed25519 private key length")
+	}
+	return &PrivateKey{key: ed25519.PrivateKey(b)}, nil
+}

@@ -8,14 +8,17 @@ import (
 	"fairrate/blockchain/internal/consensus"
 )
 
+// MessageHandler is implemented by the validator node to route incoming consensus messages.
+type MessageHandler func(*consensus.Message) error
+
 // Server exposes an HTTP endpoint for receiving consensus messages from peer validators.
 type Server struct {
-	addr     string
-	handler  consensus.MessageHandler
+	addr    string
+	handler MessageHandler
 }
 
 // NewServer creates an HTTP server listening on addr.
-func NewServer(addr string, handler consensus.MessageHandler) *Server {
+func NewServer(addr string, handler MessageHandler) *Server {
 	return &Server{addr: addr, handler: handler}
 }
 
@@ -49,6 +52,3 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	// Placeholder for chain-sync endpoints used during recovery.
 	w.WriteHeader(http.StatusNotImplemented)
 }
-
-// MessageHandler is implemented by the validator node to route incoming messages.
-type MessageHandler func(*consensus.Message) error

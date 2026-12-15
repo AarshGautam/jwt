@@ -290,7 +290,7 @@ func (e *Engine) doViewChangeLocked(newView int64) {
 	e.view = newView
 	e.round = 0
 	ids := sortedValidatorIDs(e.cfg.Validators)
-	e.leader = ids[int(e.view)%int64(len(ids))]
+	e.leader = ids[int(e.view)%len(ids)]
 	e.prepares = make(map[string]map[string]*Message)
 	e.commits = make(map[string]map[string]*Message)
 	log.Printf("[consensus] view change to %d, leader %s", e.view, e.leader)

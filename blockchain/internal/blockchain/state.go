@@ -11,13 +11,14 @@ import (
 // State is the current ownership state tracked by each validator.
 // Balances[propertyID][investorID] = shares.
 type State struct {
-	mu             sync.RWMutex
-	Balances       map[string]map[string]int64  // property -> investor -> shares
-	AuthorizedSupply map[string]int64            // property -> total authorised supply
-	IssuedSupply   map[string]int64            // property -> shares issued
-	Nonces         map[string]int64            // investor -> next transfer nonce
-	Properties     map[string]*types.Property  // property id -> property
-	Active         map[string]bool             // property id -> active flag
+	mu               sync.RWMutex
+	Balances         map[string]map[string]int64  // property -> investor -> shares
+	AuthorizedSupply map[string]int64             // property -> total authorised supply
+	IssuedSupply     map[string]int64             // property -> shares issued
+	Nonces           map[string]int64             // investor -> next transfer nonce
+	InvestorKeys     map[string][]byte            // investor id -> ed25519 public key bytes
+	Properties       map[string]*types.Property   // property id -> property
+	Active           map[string]bool              // property id -> active flag
 }
 
 // NewState creates an empty ownership state.
@@ -27,9 +28,25 @@ func NewState() *State {
 		AuthorizedSupply: make(map[string]int64),
 		IssuedSupply:     make(map[string]int64),
 		Nonces:           make(map[string]int64),
+		InvestorKeys:     make(map[string][]byte),
 		Properties:       make(map[string]*types.Property),
 		Active:           make(map[string]bool),
 	}
+}
+
+// GetInvestorKey returns an investor's registered ed25519 public key.
+func (s *State) GetInvestorKey(investorID string) ([]byte, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	k, ok := s.InvestorKeys[investorID]
+	return k, ok
+}
+
+// SetInvestorKey registers an investor's ed25519 public key.
+func (s *State) SetInvestorKey(investorID string, pubKey []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.InvestorKeys[investorID] = pubKey
 }
 
 // GetBalance returns an investor's share count in a property.

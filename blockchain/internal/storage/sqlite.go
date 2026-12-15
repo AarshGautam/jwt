@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"log"
 
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 
 	"fairrate/blockchain/internal/blockchain"
 	"fairrate/blockchain/pkg/types"
@@ -19,7 +19,7 @@ type DB struct {
 
 // Open creates (or opens) a SQLite database at path and initialises schema.
 func Open(path string) (*DB, error) {
-	conn, err := sql.Open("sqlite3", path)
+	conn, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
 	}

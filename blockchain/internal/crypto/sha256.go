@@ -12,7 +12,8 @@ func HashBytes(data []byte) []byte {
 
 // HashString returns the lowercase hex SHA-256 digest of data.
 func HashString(data []byte) string {
-	return hexEncode(sha256.Sum256(data)[:])
+	sum := sha256.Sum256(data)
+	return hexEncode(sum[:])
 }
 
 func hexEncode(b []byte) string {

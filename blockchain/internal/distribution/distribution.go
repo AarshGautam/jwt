@@ -17,8 +17,6 @@ func ComputeShareDays(period types.RentalPeriod, intervals []types.OwnershipInte
 	if period.EndTime <= period.StartTime {
 		return nil, 0, fmt.Errorf("invalid rental period: end %d <= start %d", period.EndTime, period.StartTime)
 	}
-	periodDays := float64(period.EndTime-period.StartTime) / 86400.0
-
 	// Clamp intervals to the rental period and compute per-investor share-days.
 	acc := make(map[string]float64)
 	for _, iv := range intervals {
